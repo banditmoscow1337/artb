@@ -1,0 +1,4 @@
+github.com/banditmoscow1337/arena v0.1.0 h1:Z5fEXQQ4suVVLHxSphX3fHp2GeglHFSM9pOgB2DwfSE=
+github.com/banditmoscow1337/arena v0.1.0/go.mod h1:0GX7f9lU0sCfSGko1dKeQ8dffxZ/uLmph4NqlNW+gn4=
+golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
+golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
