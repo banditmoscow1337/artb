@@ -8,6 +8,12 @@
 // and riscv64, and memory reclamation uses Hybrid Epoch-Based Reclamation
 // (HEBR).
 //
+// Ordered traversal supports both ascending scans ([Session.Range],
+// [Session.GreaterThan], [Session.LessThan] and their *KV counterparts) and
+// descending scans ([Session.RangeDesc], [Session.GreaterThanDesc],
+// [Session.LessThanDesc] and their *KV counterparts), as well as O(1)/O(k)
+// extreme-key lookups via [Session.Min] and [Session.Max].
+//
 // # Safety Invariants
 //
 //   - Pointer-free values: values of type T are stored in off-heap mmap memory

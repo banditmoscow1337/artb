@@ -119,3 +119,63 @@ func ExampleToComparableUint64() {
 	// negZero == posZero: true
 	// -10 < 5: true
 }
+
+func ExampleSession_RangeDesc() {
+	a, err := arena.New(16*1024*1024, arena.WithNonMoving())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer a.Close()
+
+	tree, err := artb.New[uint64](a)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer tree.Close()
+
+	s := tree.NewSession()
+	defer s.Close()
+
+	for _, k := range []uint64{5, 10, 15, 20, 25} {
+		s.ReplaceOrInsert(k, k*2)
+	}
+
+	s.RangeDescKV(10, 25, func(keys, vals []uint64) bool {
+		for i := range keys {
+			fmt.Printf("%d=%d ", keys[i], vals[i])
+		}
+		return true
+	})
+	fmt.Println()
+
+	// Output:
+	// 20=40 15=30 10=20
+}
+
+func ExampleSession_Min() {
+	a, err := arena.New(16*1024*1024, arena.WithNonMoving())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer a.Close()
+
+	tree, err := artb.New[uint64](a)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer tree.Close()
+
+	s := tree.NewSession()
+	defer s.Close()
+
+	for _, k := range []uint64{30, 10, 50, 20} {
+		s.ReplaceOrInsert(k, k*10)
+	}
+
+	minK, minV, _ := s.Min()
+	maxK, maxV, _ := s.Max()
+	fmt.Printf("min=%d:%d max=%d:%d\n", minK, minV, maxK, maxV)
+
+	// Output:
+	// min=10:100 max=50:500
+}

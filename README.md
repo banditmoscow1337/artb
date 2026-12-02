@@ -2,13 +2,13 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-`artb` is a concurrent, off-heap hybrid 64-bit Adaptive Radix Tree (ART) and threaded B+ Tree for Go, engineered for low-latency point lookups and sequential range scans on 8-byte keys (`uint64`, `int64`, `float64`).
+`artb` is a concurrent, off-heap hybrid 64-bit Adaptive Radix Tree (ART) and threaded B+ Tree for Go, engineered for low-latency point lookups and bidirectional sequential range scans on 8-byte keys (`uint64`, `int64`, `float64`).
 
-Inner routing uses ART nodes (`node4`, `node16`, `node48`, `node256`), while values live in contiguous, linked 64-entry `borderNode` leaves backed by [`github.com/banditmoscow1337/arena`](https://github.com/banditmoscow1337/arena).
+Inner routing uses ART nodes (`node4`, `node16`, `node48`, `node256`), while values live in contiguous, doubly linked 64-entry `borderNode` leaves backed by [`github.com/banditmoscow1337/arena`](https://github.com/banditmoscow1337/arena).
 
 ## Features
 
-- **ART / B+ Tree hybrid:** $O(k)$ radix routing with horizontal leaf-linked scans (`Range`/`RangeKV`, `GreaterThan`/`GreaterThanKV`, `LessThan`/`LessThanKV`) that skip vertical traversal after the initial lookup.
+- **ART / B+ Tree hybrid:** $O(k)$ radix routing with bidirectional horizontal leaf-linked scans (`Range`/`RangeKV`, `GreaterThan`/`GreaterThanKV`, `LessThan`/`LessThanKV`, and descending `RangeDesc`/`RangeDescKV`, `GreaterThanDesc`/`GreaterThanDescKV`, `LessThanDesc`/`LessThanDescKV`) plus `Min()`/`Max()` extreme-key lookups.
 - **8-byte comparable keys:** Native `uint64` keys with order-preserving encoding helpers for signed integers and floats.
 - **Off-heap arena storage:** Zero-GC allocation with full 64-bit offsets (including >4 GiB mappings) via `arena`.
 - **Optimistic Lock Coupling (OLC):** Lock-free reads validated with version checks and explicit closing read barriers on `arm64` and `riscv64`.
@@ -55,9 +55,23 @@ func main() {
 		fmt.Println("Found:", val)
 	}
 
+	if minK, minV, ok := session.Min(); ok {
+		fmt.Println("Min:", minK, minV)
+	}
+	if maxK, maxV, ok := session.Max(); ok {
+		fmt.Println("Max:", maxK, maxV)
+	}
+
 	session.GreaterThan(100000, func(batch []int) bool {
 		for _, v := range batch {
-			fmt.Println("Scanned:", v)
+			fmt.Println("Scanned asc:", v)
+		}
+		return true
+	})
+
+	session.RangeDesc(100000, 200000, func(batch []int) bool {
+		for _, v := range batch {
+			fmt.Println("Scanned desc:", v)
 		}
 		return true
 	})
@@ -90,22 +104,31 @@ Measured on Apple M1 (`darwin/arm64`, 8 cores, via `go test -bench . -benchmem`)
 
 | Benchmark | Time / op | Throughput / Notes | Allocs / op |
 | :--- | ---: | :--- | ---: |
-| `BenchmarkTree_Get_Sequential-8` | `10.37 ns/op` | includes `DMB ISHLD` OLC barrier | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Get_Random-8` | `169.6 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Get_Parallel-8` | `32.34 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Insert_Sequential-8` | `22.48 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Insert_Random-8` | `323.8 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Insert_Parallel-8` | `11.13 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Delete_Random-8` | `400.0 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Delete_Parallel-8` | `109.7 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Mixed_Read90_Write10-8` | `45.26 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Mixed_Read50_Write50-8` | `90.85 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Range-8` | `1243 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_Range_Parallel-8` | `741.2 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkScanForwardFixed/Range-8` | `1273 ns/op` | `31433.29 MB/s` | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_ChurnFixed-8` | `123.5 ns/op` | `2.000 mutations/op` | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_UpdateParallelContention/disjoint_leaves-8` | `11.58 ns/op` | — | `0 B/op, 0 allocs/op` |
-| `BenchmarkTree_UpdateParallelContention/same_leaf-8` | `34.92 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Get_Sequential-8` | `10.35 ns/op` | includes `DMB ISHLD` OLC barrier | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Get_Random-8` | `167.4 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Get_Parallel-8` | `31.25 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Min-8` | `8.239 ns/op` | head-leaf OLC read | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Max/cursor_reuse-8` | `8.554 ns/op` | cached tail-leaf cursor | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Max/force_routing-8` | `47.75 ns/op` | ART rightmost descent | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Insert_Sequential-8` | `21.93 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Insert_Random-8` | `331.1 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Insert_Parallel-8` | `12.77 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Delete_Random-8` | `394.3 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Delete_Parallel-8` | `112.5 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Mixed_Read90_Write10-8` | `42.73 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Mixed_Read50_Write50-8` | `88.36 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Range-8` | `1248 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_Range_Parallel-8` | `742.7 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkScanForwardFixed/Range-8` | `1250 ns/op` | `32005.04 MB/s` | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_RangeDesc-8` | `1516 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_RangeDesc_Parallel-8` | `1025 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkScanBackwardFixed/RangeDesc-8` | `1561 ns/op` | `25631.75 MB/s` | `0 B/op, 0 allocs/op` |
+| `BenchmarkScanBackwardFixed/GreaterThanDesc-8` | `1500 ns/op` | `26664.30 MB/s` | `0 B/op, 0 allocs/op` |
+| `BenchmarkScanBackwardFixed/LessThanDesc-8` | `1517 ns/op` | `26372.36 MB/s` | `0 B/op, 0 allocs/op` |
+| `BenchmarkScanBackwardFixed/RangeDescKV-8` | `2992 ns/op` | `13367.93 MB/s` | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_ChurnFixed-8` | `122.9 ns/op` | `2.000 mutations/op` | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_UpdateParallelContention/disjoint_leaves-8` | `8.076 ns/op` | — | `0 B/op, 0 allocs/op` |
+| `BenchmarkTree_UpdateParallelContention/same_leaf-8` | `34.10 ns/op` | — | `0 B/op, 0 allocs/op` |
 
 <details>
 <summary>Full benchmark output (go test -bench . -benchmem)</summary>
@@ -115,55 +138,64 @@ goos: darwin
 goarch: arm64
 pkg: github.com/banditmoscow1337/artb
 cpu: Apple M1
-BenchmarkTree_Insert_Sequential-8               54425779                22.48 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_Insert_Random-8                    6842692               323.8 ns/op             0 B/op          0 allocs/op
-BenchmarkTree_Insert_Parallel-8                 106183532               11.13 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_Delete_Random-8                    6385206               400.0 ns/op             0 B/op          0 allocs/op
-BenchmarkTree_Get_Sequential-8                  100000000               10.37 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_Get_Random-8                       6687015               169.6 ns/op             0 B/op          0 allocs/op
-BenchmarkTree_Get_Parallel-8                    39499995                32.34 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_Range-8                             861320              1243 ns/op               0 B/op          0 allocs/op
-BenchmarkTree_GreaterThan-8                       874008              1320 ns/op               0 B/op          0 allocs/op
-BenchmarkTree_LessThan-8                          932322              1197 ns/op               0 B/op          0 allocs/op
-BenchmarkScanForwardFixed/Range-8                 906825              1273 ns/op        31433.29 MB/s          0 B/op          0 allocs/op
-BenchmarkScanForwardFixed/GreaterThan-8           894626              1255 ns/op        31864.14 MB/s          0 B/op          0 allocs/op
-BenchmarkScanForwardFixed/LessThan-8              925970              1256 ns/op        31850.21 MB/s          0 B/op          0 allocs/op
-BenchmarkTree_Mixed_Read90_Write10-8            28699550                45.26 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_Range_Parallel-8                   1619902               741.2 ns/op             0 B/op          0 allocs/op
-BenchmarkTree_Mixed_Read50_Write50-8            13175440                90.85 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_NodeGrowth_Sequential-8             208668              5734 ns/op               0 B/op          0 allocs/op
-BenchmarkTree_Delete_Parallel-8                 15970374               109.7 ns/op             0 B/op          0 allocs/op
-BenchmarkEncodeNumber-8                         578987109                2.062 ns/op           0 B/op          0 allocs/op
-BenchmarkEncodeNumberTo-8                       579811798                2.063 ns/op           0 B/op          0 allocs/op
-BenchmarkGetEncoder-8                           576210544                2.075 ns/op           0 B/op          0 allocs/op
-BenchmarkToComparableUint64-8                   547551937                2.177 ns/op           0 B/op          0 allocs/op
-BenchmarkTree_GetPinnedBatchSizes/Get-8              202           6087298 ns/op             65536 lookups/op           92.88 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetPinnedBatchSizes/GetPinned/batch_1-8                204           5848894 ns/op             65536 lookups/op           89.25 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetPinnedBatchSizes/GetPinned/batch_64-8               210           5683192 ns/op             65536 lookups/op           86.72 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetPinnedBatchSizes/GetPinned/batch_256-8              208           5709941 ns/op             65536 lookups/op           87.13 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetAfterPrune/cursor_reuse-8                      100000000               10.96 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_GetAfterPrune/force_routing-8                     22299582                53.65 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_GetKeyDistributions/dense_even-8                       200           5929503 ns/op             65536 lookups/op           90.48 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetKeyDistributions/common_prefix-8                    202           5915540 ns/op             65536 lookups/op           90.26 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetKeyDistributions/full_width-8                       228           5250452 ns/op             65536 lookups/op           80.12 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetWorkingSetSizes/keys_4096/hit_full_cycle-8         3891            303474 ns/op              4096 lookups/op           74.09 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetWorkingSetSizes/keys_4096/miss_interior_full_cycle-8               3876            301079 ns/op              4096 lookups/op           73.51 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetWorkingSetSizes/keys_65536/hit_full_cycle-8                         201           5944434 ns/op             65536 lookups/op           90.70 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetWorkingSetSizes/keys_65536/miss_interior_full_cycle-8               201           5938476 ns/op             65536 lookups/op           90.61 ns/lookup        0 B/op          0 allocs/op
-BenchmarkTree_GetWorkingSetSizes/keys_1048576/hit_full_cycle-8                         6         188281688 ns/op           1048576 lookups/op          179.6 ns/lookup         0 B/op          0 allocs/op
-BenchmarkTree_GetWorkingSetSizes/keys_1048576/miss_interior_full_cycle-8               7         151286679 ns/op           1048576 lookups/op          144.3 ns/lookup         0 B/op          0 allocs/op
-BenchmarkTree_GetHitMissFixed/hit_uniform-8                                     13463680                88.71 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_GetHitMissFixed/hit_hot64-8                                       91602472                12.66 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_GetHitMissFixed/miss_interior-8                                   13368579                88.52 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_ReplaceExistingFixed/hot64-8                                      58681617                19.67 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_ReplaceExistingFixed/uniform-8                                    13339718                89.13 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_ChurnFixed-8                                                       9665340               123.5 ns/op               2.000 mutations/op            0 B/op          0 allocs/op
-BenchmarkTree_RangeWidthFixed/values_1-8                                        46863252                25.47 ns/op              1.000 values/op               0 B/op          0 allocs/op
-BenchmarkTree_RangeWidthFixed/values_64-8                                       14174434                83.05 ns/op             64.00 values/op        0 B/op          0 allocs/op
-BenchmarkTree_RangeWidthFixed/values_1024-8                                       943977              1249 ns/op              1024 values/op           0 B/op          0 allocs/op
-BenchmarkTree_RangeWidthFixed/values_8192-8                                       118442             10496 ns/op              8192 values/op           0 B/op          0 allocs/op
-BenchmarkTree_UpdateParallelContention/same_leaf-8                              35684828                34.92 ns/op            0 B/op          0 allocs/op
-BenchmarkTree_UpdateParallelContention/disjoint_leaves-8                        100000000               11.58 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_Insert_Sequential-8               50198791                21.93 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_Insert_Random-8                    7761110               331.1 ns/op             0 B/op          0 allocs/op
+BenchmarkTree_Insert_Parallel-8                 97431097                12.77 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_Delete_Random-8                    6426600               394.3 ns/op             0 B/op          0 allocs/op
+BenchmarkTree_Get_Sequential-8                  100000000               10.35 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_Get_Random-8                       7083114               167.4 ns/op             0 B/op          0 allocs/op
+BenchmarkTree_Get_Parallel-8                    39971852                31.25 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_Range-8                             912200              1248 ns/op               0 B/op          0 allocs/op
+BenchmarkTree_GreaterThan-8                       893942              1263 ns/op               0 B/op          0 allocs/op
+BenchmarkTree_LessThan-8                          884474              1311 ns/op               0 B/op          0 allocs/op
+BenchmarkScanForwardFixed/Range-8                 959666              1250 ns/op        32005.04 MB/s          0 B/op          0 allocs/op
+BenchmarkScanForwardFixed/GreaterThan-8           909865              1239 ns/op        32271.73 MB/s          0 B/op          0 allocs/op
+BenchmarkScanForwardFixed/LessThan-8              940192              1241 ns/op        32222.24 MB/s          0 B/op          0 allocs/op
+BenchmarkTree_Mixed_Read90_Write10-8            29866347                42.73 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_Range_Parallel-8                   1568727               742.7 ns/op             0 B/op          0 allocs/op
+BenchmarkTree_Mixed_Read50_Write50-8            13310618                88.36 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_NodeGrowth_Sequential-8             208312              5745 ns/op               0 B/op          0 allocs/op
+BenchmarkTree_Delete_Parallel-8                 16294412               112.5 ns/op             0 B/op          0 allocs/op
+BenchmarkTree_RangeDesc-8                         754443              1516 ns/op               0 B/op          0 allocs/op
+BenchmarkScanBackwardFixed/RangeDesc-8            731578              1561 ns/op        25631.75 MB/s          0 B/op          0 allocs/op
+BenchmarkScanBackwardFixed/GreaterThanDesc-8      769269              1500 ns/op        26664.30 MB/s          0 B/op          0 allocs/op
+BenchmarkScanBackwardFixed/LessThanDesc-8         749785              1517 ns/op        26372.36 MB/s          0 B/op          0 allocs/op
+BenchmarkScanBackwardFixed/RangeDescKV-8          391544              2992 ns/op        13367.93 MB/s          0 B/op          0 allocs/op
+BenchmarkTree_RangeDesc_Parallel-8               1000000              1025 ns/op               0 B/op          0 allocs/op
+BenchmarkTree_Min-8                            145522646                 8.239 ns/op           0 B/op          0 allocs/op
+BenchmarkTree_Max/cursor_reuse-8               140465617                 8.554 ns/op           0 B/op          0 allocs/op
+BenchmarkTree_Max/force_routing-8               24820075                47.75 ns/op            0 B/op          0 allocs/op
+BenchmarkEncodeNumber-8                        581826528                 2.061 ns/op           0 B/op          0 allocs/op
+BenchmarkEncodeNumberTo-8                      574710807                 2.062 ns/op           0 B/op          0 allocs/op
+BenchmarkGetEncoder-8                          580672321                 2.062 ns/op           0 B/op          0 allocs/op
+BenchmarkToComparableUint64-8                  546044851                 2.186 ns/op           0 B/op          0 allocs/op
+BenchmarkTree_GetPinnedBatchSizes/Get-8              202           5885735 ns/op             65536 lookups/op           89.81 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetPinnedBatchSizes/GetPinned/batch_1-8                206           5783676 ns/op             65536 lookups/op           88.25 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetPinnedBatchSizes/GetPinned/batch_64-8               211           5647625 ns/op             65536 lookups/op           86.18 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetPinnedBatchSizes/GetPinned/batch_256-8              211           5646143 ns/op             65536 lookups/op           86.15 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetAfterPrune/cursor_reuse-8                      100000000               11.05 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_GetAfterPrune/force_routing-8                     22464810                52.96 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_GetKeyDistributions/dense_even-8                       202           5886581 ns/op             65536 lookups/op           89.82 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetKeyDistributions/common_prefix-8                    202           5889272 ns/op             65536 lookups/op           89.86 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetKeyDistributions/full_width-8                       226           5257375 ns/op             65536 lookups/op           80.22 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetWorkingSetSizes/keys_4096/hit_full_cycle-8         3776            311085 ns/op              4096 lookups/op           75.95 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetWorkingSetSizes/keys_4096/miss_interior_full_cycle-8               3892            301359 ns/op              4096 lookups/op           73.57 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetWorkingSetSizes/keys_65536/hit_full_cycle-8                         201           5936616 ns/op             65536 lookups/op           90.59 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetWorkingSetSizes/keys_65536/miss_interior_full_cycle-8               202           5895642 ns/op             65536 lookups/op           89.96 ns/lookup        0 B/op          0 allocs/op
+BenchmarkTree_GetWorkingSetSizes/keys_1048576/hit_full_cycle-8                         6         183558236 ns/op           1048576 lookups/op          175.1 ns/lookup         0 B/op          0 allocs/op
+BenchmarkTree_GetWorkingSetSizes/keys_1048576/miss_interior_full_cycle-8               7         147485696 ns/op           1048576 lookups/op          140.7 ns/lookup         0 B/op          0 allocs/op
+BenchmarkTree_GetHitMissFixed/hit_uniform-8                                     13420491                88.82 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_GetHitMissFixed/hit_hot64-8                                       90920854                12.66 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_GetHitMissFixed/miss_interior-8                                   13430272                88.22 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_ReplaceExistingFixed/hot64-8                                      60937291                19.30 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_ReplaceExistingFixed/uniform-8                                    13342178                88.99 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_ChurnFixed-8                                                       9681267               122.9 ns/op               2.000 mutations/op            0 B/op          0 allocs/op
+BenchmarkTree_RangeWidthFixed/values_1-8                                        47128437                25.49 ns/op              1.000 values/op               0 B/op          0 allocs/op
+BenchmarkTree_RangeWidthFixed/values_64-8                                       14056047                84.56 ns/op             64.00 values/op        0 B/op          0 allocs/op
+BenchmarkTree_RangeWidthFixed/values_1024-8                                       947551              1242 ns/op              1024 values/op           0 B/op          0 allocs/op
+BenchmarkTree_RangeWidthFixed/values_8192-8                                       118962             10015 ns/op              8192 values/op           0 B/op          0 allocs/op
+BenchmarkTree_UpdateParallelContention/same_leaf-8                              36983007                34.10 ns/op            0 B/op          0 allocs/op
+BenchmarkTree_UpdateParallelContention/disjoint_leaves-8                        309557956                8.076 ns/op           0 B/op          0 allocs/op
 ```
 
 </details>

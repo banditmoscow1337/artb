@@ -581,3 +581,248 @@ func BenchmarkTree_Delete_Parallel(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkTree_RangeDesc(b *testing.B) {
+	a, err := arena.New(testArenaSize)
+	if err != nil {
+		b.Fatalf("failed to init arena: %v", err)
+	}
+	defer a.Close()
+
+	size := 10_000
+	keys := generateRandKeys(size)
+	tree, err := New[int](a)
+	if err != nil {
+		b.Fatalf("New failed: %v", err)
+	}
+
+	setupSession := tree.NewSession()
+	for i, k := range keys {
+		setupSession.ReplaceOrInsert(k, i)
+	}
+	setupSession.Close()
+
+	startKey := uint64(size / 4)
+	endKey := uint64(size * 3 / 4)
+
+	session := tree.NewSession()
+	defer session.Close()
+
+	var count int
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for b.Loop() {
+		session.RangeDesc(startKey, endKey, func(vals []int) bool {
+			count += len(vals)
+			return true
+		})
+	}
+}
+
+func BenchmarkTree_GreaterThanDesc(b *testing.B) {
+	a, err := arena.New(testArenaSize)
+	if err != nil {
+		b.Fatalf("failed to init arena: %v", err)
+	}
+	defer a.Close()
+
+	size := 10_000
+	keys := generateRandKeys(size)
+	tree, err := New[int](a)
+	if err != nil {
+		b.Fatalf("New failed: %v", err)
+	}
+
+	setupSession := tree.NewSession()
+	for i, k := range keys {
+		setupSession.ReplaceOrInsert(k, i)
+	}
+	setupSession.Close()
+
+	startKey := uint64(size / 2)
+
+	session := tree.NewSession()
+	defer session.Close()
+
+	var count int
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for b.Loop() {
+		session.GreaterThanDesc(startKey, func(vals []int) bool {
+			count += len(vals)
+			return true
+		})
+	}
+}
+
+func BenchmarkTree_LessThanDesc(b *testing.B) {
+	a, err := arena.New(testArenaSize)
+	if err != nil {
+		b.Fatalf("failed to init arena: %v", err)
+	}
+	defer a.Close()
+
+	size := 10_000
+	keys := generateRandKeys(size)
+	tree, err := New[int](a)
+	if err != nil {
+		b.Fatalf("New failed: %v", err)
+	}
+
+	setupSession := tree.NewSession()
+	for i, k := range keys {
+		setupSession.ReplaceOrInsert(k, i)
+	}
+	setupSession.Close()
+
+	endKey := uint64(size / 2)
+
+	session := tree.NewSession()
+	defer session.Close()
+
+	var count int
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for b.Loop() {
+		session.LessThanDesc(endKey, func(vals []int) bool {
+			count += len(vals)
+			return true
+		})
+	}
+}
+
+// BenchmarkScanBackwardFixed measures fixed-topology descending scans returning 5000 values from 10000 keys.
+func BenchmarkScanBackwardFixed(b *testing.B) {
+	tree, setup := newScanTree(b)
+	for _, key := range rand.New(rand.NewSource(1337)).Perm(10000) {
+		setup.ReplaceOrInsert(uint64(key), uint64(key))
+	}
+	for _, name := range []string{"RangeDesc", "GreaterThanDesc", "LessThanDesc", "RangeDescKV"} {
+		b.Run(name, func(b *testing.B) {
+			s := tree.NewSession()
+			defer s.Close()
+			var seen uint64
+			yield := func(vals []uint64) bool {
+				seen += uint64(len(vals))
+				return true
+			}
+			yieldKV := func(keys, vals []uint64) bool {
+				seen += uint64(len(vals))
+				return true
+			}
+			b.ReportAllocs()
+			b.SetBytes(5000 * 8)
+			switch name {
+			case "RangeDesc":
+				for b.Loop() {
+					s.RangeDesc(2500, 7500, yield)
+				}
+			case "GreaterThanDesc":
+				for b.Loop() {
+					s.GreaterThanDesc(4999, yield)
+				}
+			case "LessThanDesc":
+				for b.Loop() {
+					s.LessThanDesc(5000, yield)
+				}
+			case "RangeDescKV":
+				for b.Loop() {
+					s.RangeDescKV(2500, 7500, yieldKV)
+				}
+			}
+			if want := uint64(b.N) * 5000; seen != want {
+				b.Fatalf("returned %d values, want %d", seen, want)
+			}
+		})
+	}
+}
+
+// BenchmarkTree_RangeDesc_Parallel evaluates descending range scan throughput
+// under concurrent multi-threaded execution.
+func BenchmarkTree_RangeDesc_Parallel(b *testing.B) {
+	a, err := arena.New(testArenaSize)
+	if err != nil {
+		b.Fatalf("failed to init arena: %v", err)
+	}
+	defer a.Close()
+
+	size := 100_000
+	keys := generateRandKeys(size)
+	tree, err := New[int](a)
+	if err != nil {
+		b.Fatalf("New failed: %v", err)
+	}
+
+	setupSession := tree.NewSession()
+	for i, k := range keys {
+		setupSession.ReplaceOrInsert(k, i)
+	}
+	setupSession.Close()
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	b.RunParallel(func(pb *testing.PB) {
+		session := tree.NewSession()
+		defer session.Close()
+
+		r := rand.New(rand.NewSource(int64(uintptr(unsafe.Pointer(session)))))
+		scanSize := uint64(10_000)
+
+		for pb.Next() {
+			startKey := uint64(r.Intn(size - int(scanSize)))
+			endKey := startKey + scanSize
+
+			session.RangeDesc(startKey, endKey, func(vals []int) bool {
+				return true
+			})
+		}
+	})
+}
+
+func BenchmarkTree_Min(b *testing.B) {
+	a, tree, _ := setupBaselineTree(b)
+	defer a.Close()
+
+	session := tree.NewSession()
+	defer session.Close()
+
+	b.ResetTimer()
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, _, ok := session.Min(); !ok {
+			b.Fatal("Min returned false on non-empty tree")
+		}
+	}
+}
+
+func BenchmarkTree_Max(b *testing.B) {
+	a, tree, _ := setupBaselineTree(b)
+	defer a.Close()
+
+	session := tree.NewSession()
+	defer session.Close()
+
+	b.Run("cursor_reuse", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, _, ok := session.Max(); !ok {
+				b.Fatal("Max returned false on non-empty tree")
+			}
+		}
+	})
+
+	b.Run("force_routing", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			session.readCursor.offset = 0
+			if _, _, ok := session.Max(); !ok {
+				b.Fatal("Max returned false on non-empty tree")
+			}
+		}
+	})
+}
